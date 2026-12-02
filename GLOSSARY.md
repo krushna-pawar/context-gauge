@@ -11,6 +11,11 @@
 - **Gauge**: one of CTX, 5H and 7D. On the card: a label, a bar, a percentage and an optional
   tail. In the footer only the context has a bar.
 - **Fill**: how much of a gauge's bar is filled, in percent (at least 2% for any use).
+- **Cap**: an auto-compact window smaller than the model's (say 400k on a 1M model). `/context`
+  measures against it, and so does CTX. It is read with each prompt, for the model window it was
+  read for.
+- **`/gauge`**: the plugin's slash command, in `hooks/settings.ts`. It lists the settings by short
+  name, or changes one through `/config`'s own writer.
 - **Tail**: what follows a gauge's percentage: the token count for CTX, the reset countdown for 5H.
 - **Reset**: when the 5-hour window starts over. From the notice level the footer says it twice:
   the **countdown** (`resets in 1:20`) and the **clock** time (`at 3:40pm`); a setting keeps either alone.

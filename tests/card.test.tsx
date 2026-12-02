@@ -48,10 +48,16 @@ const NOW = Date.parse('2026-10-17T12:00:00Z')
 const ran: string[] = []
 // While true, /model fails, as it does past a host's limit.
 let busy = false
+// The model's window, and the compaction window /context measures against
+// (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, or `autoCompactWindow` in settings); null leaves it at the model's.
+let modelWindow = 200_000
+let compactWindow: number | null = null
 
 const engine = (on: On, settings: Record<string, unknown> = {}) => {
   ran.length = 0
   busy = false
+  modelWindow = 200_000
+  compactWindow = null
   const clock = mock.clock(on, { now: NOW })
   on('settings.read', () => ({ value: { ...settings } }))
   on('command.run', { command: 'effort' }, (_$, e) => {
@@ -62,7 +68,11 @@ const engine = (on: On, settings: Record<string, unknown> = {}) => {
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('classic.PostToolUse', () => ({}))
   on('session.model', () => ({ value: 'Opus 5.5' }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
+  on('session.usage', (_$, e) => {
+    const window = modelWindow
+    const breakdown = e.breakdown ? { rawMaxTokens: compactWindow ?? window, maxTokens: compactWindow ?? window } : undefined
+    return { value: { startedAt: 0, context: { window, ...(breakdown ? { breakdown } : {}) }, rateLimits: [] } } as never
+  })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('session.measure', (_$, e) => ({ changed: e.changed }))
@@ -482,6 +492,50 @@ describe('band', () => {
     expect(row).toContain('5h 80% resets in 0:20 at ')
     await clock.advance(30 * 60_000)
     expect(await line($, 160)).toContain('5h 80%  7d')
+  })
+
+  test('a 400k compaction window on a 1M model: ctx measures against 400k, as /context does', async ($, on) => {
+    engine(on)
+    modelWindow = 1_000_000
+    compactWindow = 400_000
+    await $.session.start({ source: 'startup', cwd: '/work' } as never)
+    await $.turn.start({ text: 'hi', turnId: 't1' })
+    await $.session.measure({
+      context: { tokens: 300_000, window: 1_000_000, percent: 30 },
+      rateLimits: [],
+      changed: ['context'],
+    } as never)
+    expect(await line($, 150)).toContain('ctx ━━━━━━ 75%')
+    const { text } = await draw($, 150)
+    expect(text).toContain('75%')
+    expect(text).toContain('300k / 400k')
+  })
+
+  test('a compaction window no smaller than the model\'s changes nothing', async ($, on) => {
+    engine(on)
+    modelWindow = 1_000_000
+    await $.session.start({ source: 'startup', cwd: '/work' } as never)
+    await $.turn.start({ text: 'hi', turnId: 't1' })
+    await $.session.measure({
+      context: { tokens: 300_000, window: 1_000_000, percent: 30 },
+      rateLimits: [],
+      changed: ['context'],
+    } as never)
+    expect(await line($, 150)).toContain('ctx ━━━━━━ 30%')
+    expect((await draw($, 150)).text).toContain('300k / 1.0M')
+  })
+
+  test('/gauge lists the settings and changes one through /config', async ($, on) => {
+    engine(on)
+    const set: unknown[] = []
+    on('config.list', () => ({ value: [{ key: 'context-gauge.showModel', label: 'Show model name', kind: 'boolean', value: true, provider: { plugin: 'context-gauge' }, isLocked: false }] }) as never)
+    on('config.set', (_$, e) => (set.push([e.key, e.value]), { value: e.value }))
+    await $.session.start({ source: 'startup', cwd: '/work' } as never)
+    const listed = await $.command.run({ command: 'gauge', args: '' } as never)
+    expect(listed.text).toContain('ctx limit: 200k')
+    expect((await $.command.run({ command: 'gauge', args: 'model off' } as never)).text).toBe('model is now off.')
+    expect((await $.command.run({ command: 'gauge', args: 'clock 25' } as never)).text).toContain('clock takes auto | 12 | 24')
+    expect(set).toEqual([['context-gauge.showModel', false]])
   })
 
   test('yields the band to a survey', async ($, on) => {

@@ -20,7 +20,9 @@ Both show:
 - **Model** in use. In the terminal it is Claude orange, which marks what you can click: click it to open Claude Code's model picker, the one `/model`
   opens; the effort slider is in there too
 - **ctx**: how full the context window is, as a bar and a percentage (the card adds tokens used /
-  window size)
+  window size). If you set a smaller auto-compact window, such as 400k on a 1M model
+  (`CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` or `autoCompactWindow`), ctx detects it and measures
+  against it, as `/context` does: 300k used reads 75% of 400k, not 30% of 1M
 - **5h / 7d**: how much of your 5-hour and 7-day usage limits you've used (subscription plans)
 
 The card also shows the effort and the permission mode. The terminal line leaves the mode to
@@ -48,19 +50,22 @@ On the card, percentages turn red at 90%.
 
 ## Settings
 
-Run `/config` and look for context-gauge. They all change the terminal line:
+Type `/gauge` to see every setting, its value and the ctx limit in use. Change one with
+`/gauge <setting> <value>`, for example `/gauge week off` or `/gauge zone Asia/Kolkata`. The change
+shows at once. The same settings are under context-gauge in `/config`. They all change the
+terminal line:
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| Show model name | on | Shown in orange; click it to switch models |
-| Show effort level | off | Click it to change effort |
-| Show weekly limit (7d) | on | How much of your weekly limit you've used |
-| 5h reset time format | in 0:52 at 3:40pm | Or `at 3:40pm`, or `in 0:52` |
-| Always show 5h reset time | on | Off: it appears only once 5h reaches the highlight level |
-| Clock format | auto | 12-hour (3:40pm) or 24-hour (15:40); auto follows your computer |
-| Time zone | empty | Empty uses your computer's; or a name such as `Asia/Kolkata` |
-| Highlight from (%) | 75 | Usage turns bold from here |
-| Warn from (%) | 95 | Usage turns orange from here |
+| `/gauge` | In `/config` | Default | What it does |
+| --- | --- | --- | --- |
+| `model on/off` | Show model name | on | Shown in orange; click it to switch models |
+| `effort on/off` | Show effort level | off | Click it to change effort |
+| `week on/off` | Show weekly limit (7d) | on | How much of your weekly limit you've used |
+| `reset both/time/countdown` | 5h reset time format | both: in 0:52 at 3:40pm | Or `at 3:40pm`, or `in 0:52` |
+| `reset-always on/off` | Always show 5h reset time | on | Off: it appears only once 5h reaches the highlight level |
+| `clock auto/12/24` | Clock format | auto | 12-hour (3:40pm) or 24-hour (15:40); auto follows your computer |
+| `zone auto/<zone>` | Time zone | auto | auto uses your computer's; or a name such as `Asia/Kolkata` |
+| `highlight 0-100` | Highlight from (%) | 75 | Usage turns bold from here |
+| `warn 0-100` | Warn from (%) | 95 | Usage turns orange from here |
 
 ## Narrow windows
 
@@ -86,6 +91,8 @@ effort / mode, then the gauges without bars.
 
 ## Known limits
 
+- **ctx limit** is checked again at each prompt. After you change model or auto-compact window, ctx
+  can measure against the old limit until your next prompt.
 - **5h / 7d** show `—` until Claude Code has a reading, usually after the first request, and
   only on subscription plans.
 - **Effort** (where shown) is `—` until Claude's first request in a session, unless it's saved in

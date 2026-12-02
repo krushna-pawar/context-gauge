@@ -3,6 +3,7 @@ import type { EngineInterface, Register, SessionUsage, Timer } from 'claude-code
 
 import type { Snap } from '../types'
 import { footer, FOOTER_DEFAULTS, isZone, rail, type FooterOptions, type Row, type Seg, type Tone } from './format'
+import { COMMAND, list, parse, shown as said } from './settings'
 
 const COLORS: Record<Tone, string> = { text: 'text', muted: 'inactive', accent: 'claude', critical: 'error', track: 'subtle' }
 
@@ -13,21 +14,46 @@ const HINT_CELLS: Record<string, number> = { default: 37, acceptEdits: 41, plan:
 // A gap of 2 after the hint, and the 2 cells the engine keeps empty at the row's right edge.
 const FOOTER_MARGINS = 4
 
-const EMPTY: Snap = { model: null, effort: null, mode: null, ctxTokens: null, ctxWindow: null, ctxPercent: null, limits: [] }
+const EMPTY: Snap = { model: null, effort: null, mode: null, ctxTokens: null, ctxWindow: null, ctxPercent: null, ctxCap: null, limits: [] }
 const snap = atom({ plugin: 'context-gauge', key: 'snap' } as const, EMPTY)
 
 const patch = ($: EngineInterface, change: Partial<Snap>) => update($, snap, s => ({ ...EMPTY, ...s, ...change }))
 
 // A response that reports no 5h/7d windows (a session before its first request) keeps the last readings.
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
-const fromUsage = (u: Pick<SessionUsage, 'context' | 'rateLimits'>): Partial<Snap> => {
+// A compaction window below the model's (say 400k on a 1M model, set by CLAUDE_CODE_AUTO_COMPACT_WINDOW
+// or autoCompactWindow) is the real limit: ctx measures against it, as /context does.
+// It applies only to the model window it was read for: after a switch of model it waits for the next read.
+type Cap = Snap['ctxCap']
+const fromUsage = (u: Pick<SessionUsage, 'context' | 'rateLimits'>, cap: Cap): Partial<Snap> => {
   const limits = u.rateLimits.filter(r => num(r.percentUsed) !== null).map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt }))
+  const tokens = num(u.context.tokens)
+  const window = num(u.context.window)
+  const limit = cap && cap.of === window ? cap.window : null
   return {
-    ctxTokens: num(u.context.tokens),
-    ctxWindow: num(u.context.window),
-    ctxPercent: num(u.context.percent),
+    ctxTokens: tokens,
+    ctxWindow: limit ?? window,
+    ctxPercent: limit === null ? num(u.context.percent) : tokens === null ? null : Math.min(100, Math.round((tokens / limit) * 100)),
     ...(limits.length ? { limits } : {}),
   }
+}
+
+// The window /context measures against, when below the model's. Its `summary` breakdown estimates
+// locally and sends no request.
+const capOf = ($: EngineInterface): Promise<{ cap: Cap; usage: SessionUsage | null }> =>
+  $.session
+    .usage({ breakdown: 'summary' })
+    .then(usage => {
+      const window = num(usage.context.breakdown?.rawMaxTokens)
+      const of = num(usage.context.window)
+      return { cap: window !== null && of !== null && window > 0 && window < of ? { window, of } : null, usage }
+    })
+    .catch(() => ({ cap: null, usage: null }))
+
+// Re-reads the cap (the model or the settings may have moved it) and measures the last reading against it.
+const recap = async ($: EngineInterface) => {
+  const { cap, usage } = await capOf($)
+  if (usage) await update($, snap, s => ({ ...EMPTY, ...s, ctxCap: cap, ...fromUsage(usage, cap) }))
 }
 
 const model = ($: EngineInterface) => $.session.model().catch(() => null)
@@ -69,11 +95,13 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     tick ??= $.clock.every(60_000, () => $.ui.invalidate('ui.render'))
+    await $.command.register(COMMAND).catch(() => null)
     const [name, usage, set] = await Promise.all([model($), $.session.usage().catch(() => null), settings($)])
     await update($, snap, s => {
       const was = { ...EMPTY, ...s }
-      return { ...was, model: name, ...(usage ? fromUsage(usage) : {}), effort: was.effort ?? effortIn(set), mode: was.mode ?? modeIn(set) }
+      return { ...was, model: name, ...(usage ? fromUsage(usage, was.ctxCap) : {}), effort: was.effort ?? effortIn(set), mode: was.mode ?? modeIn(set) }
     })
+    await recap($)
     return next(e)
   })
 
@@ -83,7 +111,7 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.start', async ($, e, next) => {
-    await patch($, { model: await model($) })
+    await Promise.all([model($).then(m => patch($, { model: m })), recap($)])
     return next(e)
   })
 
@@ -101,8 +129,23 @@ export const register: Register = (on, options) => {
     return out
   }).catch(($, e, next) => next(e))
 
+  // `/gauge` lists the settings; `/gauge <setting> <value>` changes one. A change reloads the plugin
+  // with the new options, so it shows at once.
+  on('command.run', { command: COMMAND.name }, async ($, e) => {
+    const p = parse(e.args)
+    if ('list' in p) {
+      const s = { ...EMPTY, ...(await read($, snap)) }
+      return { text: list(options ?? {}, { window: s.ctxWindow, capped: !!s.ctxCap && s.ctxCap.window === s.ctxWindow }) }
+    }
+    if ('error' in p) return { text: p.error }
+    const rows = await $.config.list().catch(() => [])
+    const key = rows.find(r => r.key.startsWith('context-gauge') && r.key.endsWith(`.${p.field}`))?.key ?? `context-gauge.${p.field}`
+    const r = await $.config.set({ key, value: p.value }).catch((err: unknown) => ({ deny: err instanceof Error ? err.message : String(err) }))
+    return { text: r.deny ? `Couldn't change ${p.name}: ${r.deny}` : `${p.name} is now ${said(p.name, p.value)}.` }
+  })
+
   on('session.measure', async ($, e, next) => {
-    await patch($, fromUsage(e))
+    await update($, snap, s => ({ ...EMPTY, ...s, ...fromUsage(e, s?.ctxCap) }))
     return next(e)
   })
 
